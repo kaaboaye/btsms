@@ -69,6 +69,19 @@ pub const CSS: &str = r#"
 .compose-box textview text {
     background: none;
 }
+/* Same look as libadwaita's `toast` node. */
+.top-toast {
+    margin: 12px;
+    border-radius: 999px;
+    padding: 6px;
+    padding-left: 12px;
+    background-color: #505053;
+    color: white;
+    box-shadow: 0 1px 3px 1px rgba(0, 0, 6, 0.07), 0 2px 6px 2px rgba(0, 0, 6, 0.03);
+}
+.top-toast > label {
+    margin: 0 6px;
+}
 .unread-badge {
     border-radius: 999px;
     min-width: 20px;

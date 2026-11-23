@@ -211,11 +211,7 @@ impl App {
     }
 
     pub fn toast(&self, text: &str) {
-        let toast = adw::Toast::builder()
-            .title(glib::markup_escape_text(text))
-            .timeout(4)
-            .build();
-        self.w.toasts.add_toast(toast);
+        self.w.toasts.show(text);
     }
 
     pub fn error(&self, heading: &str, err: &BtsmsError) {
@@ -426,7 +422,7 @@ impl App {
         self.w.sidebar_title.set_subtitle(&subtitle);
         match banner {
             Some((title, button)) => {
-                self.w.banner.set_title(&glib::markup_escape_text(&title));
+                self.w.banner.set_title(&title);
                 self.w.banner.set_button_label(button);
                 self.w.banner.set_action_name(Some(
                     if matches!(state, Some(LinkState::Reconnecting { .. })) {
@@ -439,6 +435,11 @@ impl App {
             }
             None => self.w.banner.set_revealed(false),
         }
+        // The banner shows only the first sentence; the rest often says what to do.
+        self.w.banner.set_tooltip_text(match &state {
+            Some(LinkState::Reconnecting { reason, .. }) => Some(without_category(reason)),
+            _ => None,
+        });
         self.update_send_sensitivity();
     }
 
@@ -915,9 +916,21 @@ fn notification_id(peer: &str) -> String {
     format!("conversation-{peer}")
 }
 
+/// First sentence of a link error, short enough for the banner.
 fn short_reason(reason: &str) -> String {
-    let first = reason.split(['.', '\n']).next().unwrap_or(reason).trim();
-    crate::gui::conversation_row::truncate_message(first, 60)
+    let reason = without_category(reason);
+    let first = reason.lines().next().unwrap_or_default();
+    // Split on ". " so D-Bus error names like `org.bluez.Error.Failed` stay whole.
+    let first = first.split(". ").next().unwrap_or_default();
+    crate::gui::conversation_row::truncate_message(first.trim().trim_end_matches('.'), 60)
+}
+
+/// Drops the "Bluetooth error: " kind of prefix `BtsmsError` puts before the message.
+fn without_category(reason: &str) -> &str {
+    match reason.split_once(": ") {
+        Some((category, rest)) if category.ends_with(" error") => rest,
+        _ => reason,
+    }
 }
 
 /// Device to connect to on startup: the last used one if still paired, else the only
@@ -1001,6 +1014,28 @@ mod tests {
     #[test]
     fn reasons_are_shortened() {
         assert_eq!(short_reason("Host is down. More text"), "Host is down");
+        assert_eq!(short_reason("Host is down."), "Host is down");
+        assert_eq!(short_reason("First line\nSecond line"), "First line");
         assert_eq!(short_reason(""), "");
+    }
+
+    #[test]
+    fn reasons_lose_the_error_category() {
+        assert_eq!(
+            short_reason(
+                "Bluetooth error: The phone refused the MAP connection. iPhones allow only one \
+                 MAP session at a time."
+            ),
+            "The phone refused the MAP connection"
+        );
+        assert_eq!(
+            short_reason("D-Bus error: org.bluez.obex.Error.Failed: Unable to connect"),
+            "org.bluez.obex.Error.Failed: Unable to connect"
+        );
+        // Only "… error:" prefixes are categories; other colons are part of the message.
+        assert_eq!(
+            short_reason("Timed out: no answer from the phone"),
+            "Timed out: no answer from the phone"
+        );
     }
 }

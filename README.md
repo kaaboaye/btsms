@@ -35,7 +35,7 @@ These come from the Bluetooth profiles, not from this app:
 
 ## Requirements
 
-- BlueZ with **obexd** (MAP/PBAP), GTK ≥ 4.12, libadwaita ≥ 1.5.
+- BlueZ with **obexd** (MAP/PBAP), GTK ≥ 4.14, libadwaita ≥ 1.5.
 
 | Distro | Runtime packages |
 |--------|------------------|

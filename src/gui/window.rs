@@ -1,13 +1,15 @@
 //! Widget tree of the main window.
 
+use crate::gui::toasts::Toasts;
 use gtk4::gio;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
+use std::rc::Rc;
 
 pub struct Widgets {
     pub window: adw::ApplicationWindow,
-    pub toasts: adw::ToastOverlay,
+    pub toasts: Rc<Toasts>,
     pub split: adw::NavigationSplitView,
     pub sidebar_title: adw::WindowTitle,
     pub banner: adw::Banner,
@@ -61,7 +63,9 @@ pub fn build(application: &adw::Application) -> Widgets {
         .build();
     sidebar_header.pack_end(&menu_button);
 
+    // Plain text: titles contain phone names and error messages.
     let banner = adw::Banner::builder()
+        .use_markup(false)
         .title("No phone connected")
         .button_label("Connect")
         .action_name("app.connect")
@@ -231,8 +235,19 @@ pub fn build(application: &adw::Application) -> Widgets {
         .min_sidebar_width(280.0)
         .max_sidebar_width(380.0)
         .build();
-    let toasts = adw::ToastOverlay::new();
-    toasts.set_child(Some(&split));
+    // Toasts go at the top, under the header bars: at the bottom they would cover the compose
+    // box. Both header bars are the same height; the hidden page keeps its last value.
+    let toasts = Toasts::new();
+    let overlay = gtk4::Overlay::builder().child(&split).build();
+    overlay.add_overlay(toasts.widget());
+    for view in [&sidebar_view, &content_view] {
+        let toast = toasts.widget().clone();
+        view.connect_top_bar_height_notify(move |view| {
+            if view.top_bar_height() > 0 {
+                toast.set_margin_top(view.top_bar_height());
+            }
+        });
+    }
 
     let window = adw::ApplicationWindow::builder()
         .application(application)
@@ -242,7 +257,7 @@ pub fn build(application: &adw::Application) -> Widgets {
         .default_height(700)
         .width_request(360)
         .height_request(400)
-        .content(&toasts)
+        .content(&overlay)
         .build();
 
     let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(

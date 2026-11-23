@@ -5,6 +5,7 @@ mod message_bubble;
 mod preferences;
 mod runtime;
 mod style;
+mod toasts;
 mod window;
 
 use app::App;
