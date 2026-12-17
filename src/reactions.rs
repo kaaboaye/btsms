@@ -3,6 +3,7 @@
 //! iPhones send Tapbacks (and iOS 18 emoji reactions) to SMS recipients as ordinary texts such
 //! as `Liked “see you at 5”` or `Reacted 😂 to “see you at 5”`, and removing one sends
 //! `Removed a like from “…”`. Google Messages uses the same wording when it falls back to SMS.
+//! The text is in the language of the sender's phone; English and Polish are recognised.
 //! This module recognises those texts and attaches them to the message they quote, the way
 //! Google Messages shows them, without changing what is stored.
 
@@ -15,10 +16,10 @@ pub struct Reaction {
     pub target: ReactionTarget,
     /// The sender took the reaction back.
     pub removed: bool,
-    /// The text started with the reactor's name (`Jan liked “…”`). Such texts are only
-    /// treated as reactions when the quoted message is found, so that an ordinary sentence
-    /// like `I liked “Dune”` stays a message.
-    pub named: bool,
+    /// The name the text started with (`Jan liked “…”`). Such texts are only treated as
+    /// reactions when the quoted message is found or the name is the sender's, so that an
+    /// ordinary sentence like `I liked “Dune”` stays a message.
+    pub reactor: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,13 +65,55 @@ const ATTACHMENTS: &[&str] = &[
     "a link",
 ];
 
+/// Polish Tapbacks, named by a noun in quotes: `Ktoś dodaje „serce” do „…”`. Wording from
+/// Apple's `IMSharedUtilities.loctable` (iOS 27).
+const POLISH_TAPBACKS: &[(&str, &str)] = &[
+    ("serce", "❤️"),
+    ("kciuk w górę", "👍"),
+    ("kciuk w dół", "👎"),
+    ("śmiech", "😂"),
+    ("wykrzykniki", "‼️"),
+    ("znak zapytania", "❓"),
+];
+
+/// Polish attachment names (as they follow "do"/"z") and their English equivalents.
+const POLISH_ATTACHMENTS: &[(&str, &str)] = &[
+    ("obrazka", "an image"),
+    ("zdjęcia", "a photo"),
+    ("fotowiadomości", "a photo"),
+    ("filmu", "a movie"),
+    ("załącznika", "an attachment"),
+    ("wiadomości audio", "an audio message"),
+    ("wiadomości odręcznej", "a handwritten message"),
+    ("wiadomości Digital Touch", "a Digital Touch message"),
+    ("kontaktu", "a contact"),
+    ("położenia", "a location"),
+    ("wydarzenia", "an event"),
+    ("karty w Portfelu", "a Wallet pass"),
+    ("zamówienia w Portfelu", "a Wallet order"),
+];
+
+/// How a Polish reaction without a name starts, and whether it is a removal. `Dodano „…” do`
+/// is the wording of older iOS versions.
+const POLISH_UNNAMED: &[(&str, bool)] = &[
+    ("Ktoś dodaje ", false),
+    ("Ktoś usuwa ", true),
+    ("Dodaje ", false),
+    ("Usuwa ", true),
+    ("Dodano ", false),
+    ("Usunięto ", true),
+];
+
+/// Polish verbs as they follow a name: `Jan dodaje „serce” do „…”`.
+const POLISH_NAMED: &[(&str, bool)] = &[(" dodaje ", false), (" usuwa ", true)];
+
 /// Opening and closing quote pairs.
 const QUOTES: &[(char, char)] = &[('“', '”'), ('„', '”'), ('"', '"')];
 
-/// Invisible characters some senders put around the quote. Not U+200D (ZWJ), which is part
-/// of emoji sequences.
+/// Invisible characters some senders put around the quote or the emoji (iPhones use U+200C
+/// in removals). Not U+200D (ZWJ), which is part of emoji sequences.
 fn is_invisible(c: char) -> bool {
-    matches!(c, '\u{200B}' | '\u{2060}' | '\u{FEFF}')
+    matches!(c, '\u{200B}' | '\u{200C}' | '\u{2060}' | '\u{FEFF}')
 }
 
 /// Verbs as they follow a name: `Jan laughed at “…”`. The iPhone sends this form in some MAP
@@ -91,28 +134,97 @@ const NAMED_VERBS: &[(&str, &str)] = &[
 pub fn parse_reaction(body: &str) -> Option<Reaction> {
     let cleaned: String = body.chars().filter(|&c| !is_invisible(c)).collect();
     let body = cleaned.trim();
-    parse_unnamed(body).or_else(|| parse_named(body))
+    parse_unnamed(body)
+        .or_else(|| parse_polish(body))
+        .or_else(|| parse_named(body))
+}
+
+/// Could the text before the verb be someone's name, rather than the start of a sentence?
+fn is_plausible_name(name: &str) -> bool {
+    !name.trim().is_empty()
+        && name.chars().count() <= 40
+        && name.split_whitespace().count() <= 4
+        && !name
+            .chars()
+            .any(|c| QUOTES.iter().any(|(o, e)| c == *o || c == *e))
 }
 
 fn parse_named(body: &str) -> Option<Reaction> {
     NAMED_VERBS.iter().find_map(|(verb, capitalized)| {
         let at = body.find(verb)?;
         let name = &body[..at];
-        let plausible_name = !name.trim().is_empty()
-            && name.chars().count() <= 40
-            && name.split_whitespace().count() <= 4
-            && !name
-                .chars()
-                .any(|c| QUOTES.iter().any(|(o, e)| c == *o || c == *e));
-        if !plausible_name {
+        if !is_plausible_name(name) {
             return None;
         }
         let reaction = parse_unnamed(&format!("{capitalized}{}", &body[at + verb.len()..]))?;
         Some(Reaction {
-            named: true,
+            reactor: Some(name.trim().to_string()),
             ..reaction
         })
     })
+}
+
+fn parse_polish(body: &str) -> Option<Reaction> {
+    for (prefix, removed) in POLISH_UNNAMED {
+        if let Some(rest) = body.strip_prefix(prefix) {
+            return parse_polish_action(rest, *removed);
+        }
+    }
+    POLISH_NAMED.iter().find_map(|(verb, removed)| {
+        let (name, rest) = body.split_once(verb)?;
+        if !is_plausible_name(name) {
+            return None;
+        }
+        Some(Reaction {
+            reactor: Some(name.trim().to_string()),
+            ..parse_polish_action(rest, *removed)?
+        })
+    })
+}
+
+/// What follows the verb: `„serce” do „…”`, `reakcję (🔥) do „…”`, `„serce” z obrazka`.
+fn parse_polish_action(s: &str, removed: bool) -> Option<Reaction> {
+    let (emoji, rest) = if let Some(rest) = s.strip_prefix("reakcję (") {
+        let (emoji, rest) = rest.split_once(')')?;
+        (emoji_token(emoji)?, rest)
+    } else {
+        let (noun, rest) = QUOTES
+            .iter()
+            .find_map(|(open, close)| s.strip_prefix(*open)?.split_once(*close))?;
+        // "kciuk w górę" comes with a no-break space
+        let noun = collapse_whitespace(noun);
+        let (_, emoji) = POLISH_TAPBACKS.iter().find(|(n, _)| *n == noun)?;
+        ((*emoji).to_string(), rest)
+    };
+    let target = if removed {
+        rest.strip_prefix(" z ")
+            .or_else(|| rest.strip_prefix(" ze "))?
+    } else {
+        rest.strip_prefix(" do ")?
+    };
+    Some(Reaction {
+        emoji,
+        target: parse_polish_target(target)?,
+        removed,
+        reactor: None,
+    })
+}
+
+fn parse_polish_target(s: &str) -> Option<ReactionTarget> {
+    if let Some(quote) = parse_quote(s) {
+        return Some(quote);
+    }
+    // Cut off before the closing quote. What precedes it leaves no doubt that this is a
+    // reaction, unlike the English `Liked “…`.
+    if let Some(inner) = s.strip_prefix('„') {
+        let inner = inner.trim_end().trim_end_matches('…');
+        return (!inner.trim().is_empty()).then(|| ReactionTarget::Quote(format!("{inner}…")));
+    }
+    let name = collapse_whitespace(s);
+    POLISH_ATTACHMENTS
+        .iter()
+        .find(|(polish, _)| *polish == name)
+        .map(|(_, english)| ReactionTarget::Attachment((*english).to_string()))
 }
 
 fn parse_unnamed(body: &str) -> Option<Reaction> {
@@ -122,7 +234,7 @@ fn parse_unnamed(body: &str) -> Option<Reaction> {
                 emoji: (*emoji).to_string(),
                 target: parse_target(rest)?,
                 removed: false,
-                named: false,
+                reactor: None,
             });
         }
     }
@@ -132,7 +244,7 @@ fn parse_unnamed(body: &str) -> Option<Reaction> {
             emoji: emoji_token(emoji)?,
             target: parse_target(target)?,
             removed: false,
-            named: false,
+            reactor: None,
         });
     }
     if let Some(rest) = body.strip_prefix("Removed ") {
@@ -145,7 +257,7 @@ fn parse_unnamed(body: &str) -> Option<Reaction> {
                     emoji: (*emoji).to_string(),
                     target: parse_target(target)?,
                     removed: true,
-                    named: false,
+                    reactor: None,
                 });
             }
         }
@@ -158,17 +270,25 @@ fn parse_unnamed(body: &str) -> Option<Reaction> {
             emoji: emoji_token(emoji)?,
             target: parse_target(target)?,
             removed: true,
-            named: false,
+            reactor: None,
         });
     }
     None
 }
 
+/// A text in quotes. iPhones may pad it with hair spaces (U+200A).
+fn parse_quote(s: &str) -> Option<ReactionTarget> {
+    QUOTES
+        .iter()
+        .find_map(|(open, close)| s.strip_prefix(*open)?.strip_suffix(*close))
+        .map(|inner| inner.trim_matches('\u{200A}'))
+        .filter(|inner| !inner.trim().is_empty())
+        .map(|inner| ReactionTarget::Quote(inner.to_string()))
+}
+
 fn parse_target(s: &str) -> Option<ReactionTarget> {
-    for (open, close) in QUOTES {
-        if let Some(inner) = s.strip_prefix(*open).and_then(|r| r.strip_suffix(*close)) {
-            return (!inner.trim().is_empty()).then(|| ReactionTarget::Quote(inner.to_string()));
-        }
+    if let Some(quote) = parse_quote(s) {
+        return Some(quote);
     }
     ATTACHMENTS
         .iter()
@@ -206,7 +326,7 @@ impl Reaction {
 /// (`Jan liked “…”`) is left as it is: it reads well and might be an ordinary sentence.
 pub fn display_text(body: &str) -> String {
     parse_reaction(body)
-        .filter(|r| !r.named)
+        .filter(|r| r.reactor.is_none())
         .map(|r| r.describe())
         .unwrap_or_else(|| body.to_string())
 }
@@ -311,6 +431,18 @@ fn same_emoji(a: &str, b: &str) -> bool {
         .eq(b.chars().filter(|&c| c != '\u{FE0F}'))
 }
 
+/// Is `name` what the contacts call the sender of `message` (in full or the first name)? The
+/// iPhone leaves the sender's name out of the messages that start with it, so the name is
+/// taken from the rest of the conversation.
+fn is_sender_name(name: &str, message: &Message, conversation: &[Message]) -> bool {
+    message.direction == MessageDirection::Incoming
+        && conversation
+            .iter()
+            .filter(|m| m.direction == MessageDirection::Incoming && m.peer == message.peer)
+            .filter_map(|m| m.sender_name.as_deref())
+            .any(|known| known == name || known.split_whitespace().next() == Some(name))
+}
+
 /// Attach reactions in `messages` (display order, oldest first) to the newest earlier message
 /// they quote. Each person has one reaction per message, so a new one replaces theirs, as
 /// changing a Tapback on the iPhone does. A reaction to a message that is not loaded brings
@@ -330,7 +462,10 @@ pub fn build_thread(messages: &[Message]) -> Vec<ThreadItem<'_>> {
             ReactionTarget::Quote(q) => items.iter().rposition(|item| item.quoted_by(q)),
             ReactionTarget::Attachment(_) => None,
         };
-        if reaction.named && target.is_none() {
+        if let Some(name) = &reaction.reactor
+            && target.is_none()
+            && !is_sender_name(name, m, messages)
+        {
             items.push(ThreadItem::Message {
                 message: m,
                 reactions: Vec::new(),
@@ -408,7 +543,7 @@ mod tests {
             emoji: emoji.into(),
             target: ReactionTarget::Quote(q.into()),
             removed,
-            named: false,
+            reactor: None,
         })
     }
 
@@ -498,7 +633,7 @@ mod tests {
                 emoji: "👍".into(),
                 target: ReactionTarget::Attachment("an image".into()),
                 removed: false,
-                named: false,
+                reactor: None,
             })
         );
         assert_eq!(
@@ -509,27 +644,27 @@ mod tests {
 
     #[test]
     fn reactions_prefixed_with_the_reactors_name() {
-        let named = |emoji: &str, q: &str, removed: bool| {
+        let named = |name: &str, emoji: &str, q: &str, removed: bool| {
             Some(Reaction {
-                named: true,
+                reactor: Some(name.into()),
                 ..quote(emoji, q, removed).unwrap()
             })
         };
         assert_eq!(
             parse_reaction("Jan laughed at “więc pekao odrzuciło zwrot xd”"),
-            named("😂", "więc pekao odrzuciło zwrot xd", false)
+            named("Jan", "😂", "więc pekao odrzuciło zwrot xd", false)
         );
         assert_eq!(
             parse_reaction("Jan Kowalski liked “ok”"),
-            named("👍", "ok", false)
+            named("Jan Kowalski", "👍", "ok", false)
         );
         assert_eq!(
             parse_reaction("Jan reacted 🙏 to “ok”"),
-            named("🙏", "ok", false)
+            named("Jan", "🙏", "ok", false)
         );
         assert_eq!(
             parse_reaction("Jan removed a heart from “ok”"),
-            named("❤️", "ok", true)
+            named("Jan", "❤️", "ok", true)
         );
         // A sentence, not a name, before the verb
         assert_eq!(
@@ -537,6 +672,121 @@ mod tests {
             None
         );
         assert_eq!(parse_reaction("Jan liked it"), None);
+        assert_eq!(
+            parse_reaction("Jan dodaje „serce” do „ok”"),
+            named("Jan", "❤️", "ok", false)
+        );
+        assert_eq!(
+            parse_reaction("Jan Kowalski usuwa „śmiech” z „ok”"),
+            named("Jan Kowalski", "😂", "ok", true)
+        );
+    }
+
+    #[test]
+    fn polish_tapbacks() {
+        for (noun, emoji) in [
+            ("serce", "❤️"),
+            ("kciuk w\u{A0}górę", "👍"),
+            ("kciuk w dół", "👎"),
+            ("śmiech", "😂"),
+            ("wykrzykniki", "‼️"),
+            ("znak zapytania", "❓"),
+        ] {
+            for body in [
+                format!("Ktoś dodaje „{noun}” do „do zobaczenia”"),
+                format!("Dodano „{noun}” do „do zobaczenia”"),
+            ] {
+                assert_eq!(
+                    parse_reaction(&body),
+                    quote(emoji, "do zobaczenia", false),
+                    "{body}"
+                );
+            }
+            let removal = format!("Ktoś usuwa „{noun}” z „do zobaczenia”");
+            assert_eq!(
+                parse_reaction(&removal),
+                quote(emoji, "do zobaczenia", true),
+                "{removal}"
+            );
+        }
+        // Quotes inside the quoted message
+        assert_eq!(
+            parse_reaction("Ktoś dodaje „serce” do „film „Diuna” był super”"),
+            quote("❤️", "film „Diuna” był super", false)
+        );
+    }
+
+    #[test]
+    fn polish_emoji_reactions() {
+        assert_eq!(
+            parse_reaction("Dodaje reakcję (🔥) do „ok”"),
+            quote("🔥", "ok", false)
+        );
+        // Exactly as in Apple's template: hair spaces, and U+200C around the emoji
+        assert_eq!(
+            parse_reaction(
+                "\u{200A}Usuwa reakcję (\u{200C}🔥\u{200C}) z „\u{200A}ok\u{200A}”\u{200A}"
+            ),
+            quote("🔥", "ok", true)
+        );
+    }
+
+    #[test]
+    fn polish_attachments_are_shown_in_english() {
+        assert_eq!(
+            display_text("Ktoś dodaje „serce” do obrazka"),
+            "Reacted ❤️ to an image"
+        );
+        assert_eq!(
+            display_text("Ktoś usuwa „serce” ze zdjęcia"),
+            "Removed ❤️ from a photo"
+        );
+        assert_eq!(
+            display_text("Ktoś dodaje „śmiech” do wiadomości audio"),
+            "Reacted 😂 to an audio message"
+        );
+    }
+
+    #[test]
+    fn polish_reaction_cut_off_before_the_closing_quote() {
+        let msgs = [
+            message(1, "Spotkajmy się o piątej\nprzy fontannie", Outgoing),
+            message(
+                2,
+                "Dodano „wykrzykniki” do „Spotkajmy się o piątej",
+                Incoming,
+            ),
+        ];
+        let thread = build_thread(&msgs);
+        assert_eq!(thread.len(), 1);
+        let ThreadItem::Message { reactions, .. } = &thread[0] else {
+            panic!()
+        };
+        assert_eq!(chip_text(reactions), "‼️");
+    }
+
+    #[test]
+    fn senders_name_marks_a_reaction_to_a_missing_message() {
+        let from_jan = |id, body| Message {
+            sender_name: Some("Jan Kowalski".into()),
+            ..message(id, body, Incoming)
+        };
+        let msgs = [
+            from_jan(1, "hej"),
+            // The iPhone leaves the sender's name out of these
+            message(2, "Jan laughed at “sent from the phone itself”", Incoming),
+            message(3, "Ewa laughed at “something else”", Incoming),
+            message(4, "Jan laughed at “said by me”", Outgoing),
+        ];
+        let thread = build_thread(&msgs);
+        assert_eq!(thread.len(), 4);
+        assert!(
+            matches!(&thread[1], ThreadItem::Quoted { text, .. } if text == "sent from the phone itself"),
+            "{:?}",
+            thread[1]
+        );
+        assert!(matches!(thread[2], ThreadItem::Message { .. }));
+        assert!(matches!(thread[3], ThreadItem::Message { .. }));
     }
 
     #[test]
@@ -572,6 +822,12 @@ mod tests {
             "I Liked “this”",
             "Loved",
             "",
+            "Ktoś dodaje „sól” do „zupy”",
+            "Ktoś dodaje „serce” do wszystkiego",
+            "Ktoś dodaje „serce” do „",
+            "Dodaje reakcję (super) do „ok”",
+            "Dodano „Diunę” do „Ulubionych”",
+            "Usuwa pliki z „dysku”",
         ] {
             assert_eq!(parse_reaction(body), None, "{body}");
         }

@@ -12,8 +12,8 @@ alternative. GTK4/libadwaita app plus a CLI.
 - **Contact names** from the phone's address book
 - **Local history** in SQLite, grouped into conversations
 - **Reactions**: Tapbacks and emoji reactions that arrive as texts (`Liked “…”`,
-  `Reacted 😂 to “…”`, `Removed a like from “…”`) are shown as an emoji under the message
-  they refer to, like in Google Messages
+  `Reacted 😂 to “…”`, `Removed a like from “…”`, in English or Polish) are shown as an
+  emoji under the message they refer to, like in Google Messages
 - **Desktop notifications**, clickable links, adaptive layout for narrow windows
 - **Automatic reconnect** when the phone goes out of range and comes back
 - **CLI** with JSON output, a `doctor` command for diagnosing Bluetooth problems and a

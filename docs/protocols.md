@@ -84,8 +84,8 @@ the device object. No scanning or separate BLE library is needed.
 
 There is no reaction field in MAP or in SMS itself. When an iPhone reacts to a message from
 someone who gets plain SMS (or Google Messages falls back to SMS), the reaction is sent as a
-normal text quoting the message, in the sender's language. Recognised (English) forms, see
-`src/reactions.rs`:
+normal text quoting the message, in the language of the sender's phone. Recognised (English
+and Polish) forms, see `src/reactions.rs`:
 
 | Text | Shown as |
 |---|---|
@@ -93,7 +93,17 @@ normal text quoting the message, in the sender's language. Recognised (English) 
 | `Reacted 🙏 to “…”` (iOS 18 emoji reactions) | 🙏 |
 | `Removed a like from “…”`, `Removed a heart from “…”`, …, `Removed 🙏 from “…”` | removes it |
 | `Liked an image` etc. | note "Reacted 👍 to an image" (no MMS support) |
-| `Jan laughed at “…”` (name first, see iPhone specifics) | 😂, only if the quoted message is in the thread |
+| `Jan laughed at “…”` (name first, see iPhone specifics) | 😂, only if the quoted message is in the thread or Jan is the sender's contact name |
+| `Ktoś dodaje „serce” do „…”`; also `kciuk w górę`, `kciuk w dół`, `śmiech`, `wykrzykniki`, `znak zapytania` | ❤️ 👍 👎 😂 ‼️ ❓ |
+| `Dodaje reakcję (🔥) do „…”` | 🔥 |
+| `Ktoś usuwa „serce” z „…”`, `Usuwa reakcję (🔥) z „…”` | removes it |
+| `Ktoś dodaje „serce” do obrazka` etc. | note "Reacted ❤️ to an image" |
+| `Dodano „wykrzykniki” do „…` (older iOS; may lack the closing quote) | ‼️ |
+
+The Polish wording is Apple's, from `IMSharedUtilities.loctable` (searchable at
+<https://applelocalization.com>); check there before adding another language. `Ktoś`
+("someone") is literal, not a placeholder. "kciuk w górę" has a no-break space, and some
+templates put U+200A around the text and U+200C around the emoji.
 
 * Messages are stored unchanged; reactions are only interpreted when displayed.
 * A reaction goes to the newest earlier message in the conversation whose text equals the
@@ -106,4 +116,4 @@ normal text quoting the message, in the sender's language. Recognised (English) 
 * Reactions to attachments, and removals whose message is missing, are shown as a small note
   `Reacted 👍 to an image`. The conversation list, notifications and the CLI use the same
   wording for every reaction.
-* Reactions in other languages are shown as ordinary texts.
+* Reactions in languages other than English and Polish are shown as ordinary texts.
